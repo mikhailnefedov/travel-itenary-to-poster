@@ -3,6 +3,9 @@ import { getMapInstance, getArtisticMapInstance } from '../map/map-init.js';
 import { state, getSelectedTheme, getSelectedArtisticTheme } from './state.js';
 import { markerIcons as markerIcons } from './marker-icons.js';
 import { hexToRgba } from './utils.js';
+import { canvasToPngBlobWithDpi } from './png-dpi.js';
+
+const EXPORT_DPI = 300;
 
 function project(lat, lon, scale) {
 	const siny = Math.sin(lat * Math.PI / 180);
@@ -432,9 +435,11 @@ export async function exportToPNG(element, filename, statusElement, options = {}
 			try { await document.fonts.ready; } catch (e) { }
 		}
 
-		const posterContainerEl = document.getElementById('poster-container');
-		const logicalContainerWidth = posterContainerEl ? (posterContainerEl.offsetWidth || targetWidth) : targetWidth;
-		const logicalContainerHeight = posterContainerEl ? (posterContainerEl.offsetHeight || targetHeight) : targetHeight;
+		// Use target dimensions rather than offsetWidth/offsetHeight: #poster-container has a
+		// CSS size transition, so reading live offsets right after a preset click can capture
+		// an in-between (or previous-orientation) size.
+		const logicalContainerWidth = targetWidth;
+		const logicalContainerHeight = targetHeight;
 
 		let outputW = targetWidth;
 		let outputH = targetHeight;
@@ -485,6 +490,7 @@ export async function exportToPNG(element, filename, statusElement, options = {}
 				}
 
 				if (clonedScaler) {
+					clonedScaler.style.transition = 'none';
 					clonedScaler.style.transform = 'none';
 					clonedScaler.style.width = `${Math.round(logicalContainerWidth)}px`;
 					clonedScaler.style.height = `${Math.round(logicalContainerHeight)}px`;
@@ -493,6 +499,7 @@ export async function exportToPNG(element, filename, statusElement, options = {}
 				}
 
 				if (clonedContainer) {
+					clonedContainer.style.transition = 'none';
 					clonedContainer.style.transform = 'none';
 					clonedContainer.style.width = `${Math.round(logicalContainerWidth)}px`;
 					clonedContainer.style.height = `${Math.round(logicalContainerHeight)}px`;
@@ -652,8 +659,8 @@ export async function exportToPNG(element, filename, statusElement, options = {}
 		const bgColor = activeTheme.background || activeTheme.bg || '#ffffff';
 
 		const finalCanvas = document.createElement('canvas');
-		finalCanvas.width = overlayCanvas.width;
-		finalCanvas.height = overlayCanvas.height;
+		finalCanvas.width = outputW;
+		finalCanvas.height = outputH;
 		const finalCtx = finalCanvas.getContext('2d');
 
 		finalCtx.fillStyle = bgColor;
@@ -687,12 +694,17 @@ export async function exportToPNG(element, filename, statusElement, options = {}
 			}
 		}
 
-		finalCtx.drawImage(overlayCanvas, 0, 0);
+		finalCtx.drawImage(overlayCanvas, 0, 0, finalCanvas.width, finalCanvas.height);
 
+		const pngBlob = await canvasToPngBlobWithDpi(finalCanvas, EXPORT_DPI);
+		const downloadUrl = URL.createObjectURL(pngBlob);
 		const link = document.createElement('a');
 		link.download = filename;
-		link.href = finalCanvas.toDataURL('image/png', 1.0);
+		link.href = downloadUrl;
+		document.body.appendChild(link);
 		link.click();
+		link.remove();
+		setTimeout(() => URL.revokeObjectURL(downloadUrl), 10000);
 	} catch (error) {
 		console.error('Export failed:', error);
 		alert('Export failed. Please check internet connection or try again.');

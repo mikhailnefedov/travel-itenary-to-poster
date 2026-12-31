@@ -22,7 +22,7 @@ MapToPoster JS is a professional-grade, client-side web application designed to 
 - **Draggable UI Overlay**: A fluid city-label overlay with automatic edge-clamping and symmetric safety padding.
 - **Background Edge Effects**: Improve readability using soft vignette shading or subtle transparency along the edges.
 - **Layout Flexibility**: Independently toggle country names, geographic coordinates, and map labels for a tailored look.
-- **Pro-Grade Exports**: Generate high-fidelity PNG files at custom resolutions or ultra-high resolutions (up to 50,000px).
+- **Pro-Grade Exports**: Generate high-fidelity PNG files with 300 DPI print metadata at custom resolutions or ultra-high resolutions (up to 50,000px), including one-click 10×15 cm / 15×10 cm (1181×1772 / 1772×1181 px) print presets.
 - **Privacy & Performance**: Persistent settings via LocalStorage and 100% client-side rendering, your data never leaves your browser.
 
 ## 🎨 Themes

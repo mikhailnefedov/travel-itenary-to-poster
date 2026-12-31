@@ -476,16 +476,16 @@ export function setupControls() {
 			<div class="space-y-4 preset-group">
         <div class="flex items-center space-x-3">
           <div class="w-1 h-5 bg-accent rounded-full"></div>
-          <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">${key.replace('_', ' ')}</h3>
+          <h3 class="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">${key.replace(/_/g, ' ')}</h3>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           ${presets.map(p => {
 				const isActive = state.width === p.width && state.height === p.height;
 				return `
               <button class="modal-preset-btn group flex flex-col items-start p-4 border ${isActive ? 'border-accent bg-accent-light' : 'border-slate-100 bg-slate-50/50'} rounded-2xl hover:border-accent hover:bg-white hover:shadow-xl transition-all text-left" 
-                      data-width="${p.width}" data-height="${p.height}">
+                      data-width="${p.width}" data-height="${p.height}" data-keywords="${p.keywords || ''}">
                 <span class="text-[11px] font-bold ${isActive ? 'text-accent' : 'text-slate-800'} group-hover:text-accent transition-colors">${p.name}</span>
-                <span class="text-[9px] ${isActive ? 'text-accent/60' : 'text-slate-400'} font-bold mt-1 uppercase tracking-tight">${p.width} × ${p.height} px</span>
+                <span class="text-[9px] ${isActive ? 'text-accent/60' : 'text-slate-400'} font-bold mt-1 uppercase tracking-tight">${p.width} × ${p.height} px${p.dpi ? ` · ${p.dpi} DPI` : ''}</span>
               </button>
             `;
 			}).join('')}
@@ -512,14 +512,16 @@ export function setupControls() {
 		const presetSearch = document.getElementById('preset-search');
 		let presetSearchTimeout = null;
 		if (presetSearch) {
+			const normalizeQuery = (value) => (value || '').toLowerCase().replace(/×/g, 'x').replace(/\s+/g, ' ').trim();
 			presetSearch.addEventListener('input', (e) => {
 				clearTimeout(presetSearchTimeout);
-				const q = (e.target.value || '').trim().toLowerCase();
+				const q = normalizeQuery(e.target.value);
 				presetSearchTimeout = setTimeout(() => {
 					modalContent.querySelectorAll('.modal-preset-btn').forEach(btn => {
-						const txt = (btn.innerText || '').toLowerCase();
-						const dims = `${btn.dataset.width} ${btn.dataset.height}`;
-						const match = q ? (txt.indexOf(q) !== -1 || dims.indexOf(q) !== -1) : true;
+						const txt = normalizeQuery(btn.innerText);
+						const dims = `${btn.dataset.width} ${btn.dataset.height} ${btn.dataset.width}x${btn.dataset.height}`;
+						const keywords = normalizeQuery(btn.dataset.keywords);
+						const match = q ? (txt.includes(q) || dims.includes(q) || keywords.includes(q)) : true;
 						btn.style.display = match ? '' : 'none';
 					});
 
