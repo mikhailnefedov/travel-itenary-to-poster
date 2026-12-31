@@ -1,9 +1,10 @@
 import html2canvas from 'html2canvas';
-import { getMapInstance, getArtisticMapInstance } from '../map/map-init.js';
+import { getMapInstance, getArtisticMapInstance, updateRouteStyles } from '../map/map-init.js';
 import { state, getSelectedTheme, getSelectedArtisticTheme } from './state.js';
-import { markerIcons as markerIcons } from './marker-icons.js';
+import { markerIcons } from './marker-icons.js';
 import { hexToRgba } from './utils.js';
 import { canvasToPngBlobWithDpi } from './png-dpi.js';
+import { getMarkerLabelMetrics, getLabelCanvasBox, getMarkerThemeColors, hasMarkerLabel } from './marker-labels.js';
 
 const EXPORT_DPI = 300;
 
@@ -163,15 +164,13 @@ async function captureMapSnapshot() {
 	if (isArtistic) {
 		const artisticMap = getArtisticMapInstance();
 		if (artisticMap && artisticContainer) {
+			const originalWidth = artisticContainer.style.width;
+			const originalHeight = artisticContainer.style.height;
+			const routeLayers = ['route-line', 'route-line-casing', 'route-line-glow'];
 			try {
-				const originalWidth = artisticContainer.style.width;
-				const originalHeight = artisticContainer.style.height;
-				const originalWidthPx = artisticContainer.offsetWidth;
-
 				artisticContainer.style.width = `${effectiveWidth}px`;
 				artisticContainer.style.height = `${effectiveHeight}px`;
 
-				const routeLayers = ['route-line', 'route-line-casing', 'route-line-glow'];
 				routeLayers.forEach(l => {
 					if (artisticMap.getLayer(l)) artisticMap.setLayoutProperty(l, 'visibility', 'none');
 				});
@@ -199,63 +198,44 @@ async function captureMapSnapshot() {
 					ctx.drawImage(mapCanvas, 0, 0, canvas.width, canvas.height);
 				}
 
-				const scaleFactor = effectiveWidth / (originalWidthPx || 500);
+				const canvasScale = canvas.width / Math.max(1, effectiveWidth);
+				const zoom = artisticMap.getZoom();
+				const center = artisticMap.getCenter();
+				const scale = Math.pow(2, zoom) * 512;
+				const centerPoint = project(center.lat, center.lng, scale);
+				const projectToCanvas = (lat, lon) => {
+					const p = project(lat, lon, scale);
+					return {
+						x: (canvas.width / 2) + (p.x - centerPoint.x) * canvasScale,
+						y: (canvas.height / 2) + (p.y - centerPoint.y) * canvasScale,
+					};
+				};
+
+				const theme = getSelectedArtisticTheme();
+				const color = theme.route || '#EF4444';
+				const themeBg = theme.bg || '#ffffff';
+
+				if (state.showRoute && Array.isArray(state.routeGeometry) && state.routeGeometry.length >= 2) {
+					const points = state.routeGeometry.map(c => projectToCanvas(c[1], c[0]));
+					drawComplexRouteToCtx(ctx, points, color, themeBg, canvasScale);
+				}
 
 				if (state.showMarker && state.markers && state.markers.length > 0) {
-					const zoom = artisticMap.getZoom();
-					const center = artisticMap.getCenter();
-					const scale = Math.pow(2, zoom) * 512;
-					const centerPoint = project(center.lat, center.lng, scale);
-
-					const theme = getSelectedArtisticTheme();
-					const color = theme.route || '#EF4444';
-
+					const standardTheme = getSelectedTheme();
 					for (const markerData of state.markers) {
-						const markerPoint = project(markerData.lat, markerData.lon, scale);
-						const x = (canvas.width / 2) + (markerPoint.x - centerPoint.x);
-						const y = (canvas.height / 2) + (markerPoint.y - centerPoint.y);
-						await drawMarkerToCtx(ctx, x, y, color);
+						const { x, y } = projectToCanvas(markerData.lat, markerData.lon);
+						await drawMarkerToCtx(ctx, x, y, markerData, state, standardTheme, theme, canvasScale);
 					}
 				}
 
-				if (state.showRoute) {
-					const zoom = artisticMap.getZoom();
-					const center = artisticMap.getCenter();
-					const scale = Math.pow(2, zoom) * 512;
-					const centerPoint = project(center.lat, center.lng, scale);
-
-					const theme = getSelectedArtisticTheme();
-					const color = theme.route || '#EF4444';
-					const themeBg = theme.bg || '#ffffff';
-
-					const geometry = (state.routeGeometry && state.routeGeometry.length > 0)
-						? state.routeGeometry
-						: [[state.routeStartLon, state.routeStartLat], [state.routeEndLon, state.routeEndLat]];
-
-					const points = geometry.map(c => {
-						const p = project(c[1], c[0], scale);
-						return {
-							x: (canvas.width / 2) + (p.x - centerPoint.x),
-							y: (canvas.height / 2) + (p.y - centerPoint.y)
-						};
-					});
-
-					drawComplexRouteToCtx(ctx, points, color, themeBg, scaleFactor);
-				}
-
-				const data = canvas.toDataURL('image/png');
-
-				routeLayers.forEach(l => {
-					if (artisticMap.getLayer(l)) artisticMap.setLayoutProperty(l, 'visibility', 'visible');
-				});
-
-				artisticContainer.style.width = originalWidth;
-				artisticContainer.style.height = originalHeight;
-				artisticMap.resize();
-
-				return data;
+				return canvas.toDataURL('image/png');
 			} catch (e) {
 				console.error('Gagal capture Artistic Map:', e);
+			} finally {
+				artisticContainer.style.width = originalWidth;
+				artisticContainer.style.height = originalHeight;
+				try { artisticMap.resize(); } catch (e) { }
+				try { updateRouteStyles(state); } catch (e) { }
 			}
 		}
 	} else if (mapPreviewContainer) {
@@ -263,8 +243,7 @@ async function captureMapSnapshot() {
 			const tiles = Array.from(mapPreviewContainer.querySelectorAll('.leaflet-tile'));
 
 			const containerRect = mapPreviewContainer.getBoundingClientRect();
-
-			const scaleFactor = effectiveWidth / containerRect.width;
+			const tileScaleFactor = containerRect.width > 0 ? (effectiveWidth / containerRect.width) : 1;
 
 			const tileData = tiles
 				.filter(tile => tile.complete && tile.naturalWidth > 0)
@@ -272,10 +251,10 @@ async function captureMapSnapshot() {
 					const tileRect = tile.getBoundingClientRect();
 					return {
 						src: tile.src,
-						x: (tileRect.left - containerRect.left) * scaleFactor,
-						y: (tileRect.top - containerRect.top) * scaleFactor,
-						w: tileRect.width * scaleFactor,
-						h: tileRect.height * scaleFactor,
+						x: (tileRect.left - containerRect.left) * tileScaleFactor,
+						y: (tileRect.top - containerRect.top) * tileScaleFactor,
+						w: tileRect.width * tileScaleFactor,
+						h: tileRect.height * tileScaleFactor,
 					};
 				});
 
@@ -289,49 +268,37 @@ async function captureMapSnapshot() {
 				if (blobURL.startsWith('blob:')) URL.revokeObjectURL(blobURL);
 			}));
 
-			if (state.showMarker && state.markers && state.markers.length > 0) {
-				const map = getMapInstance();
-				const zoom = map.getZoom();
-				const center = map.getCenter();
-				const scaleMap = Math.pow(2, zoom) * 256;
-				const centerPoint = project(center.lat, center.lng, scaleMap);
+			const map = getMapInstance();
+			if (!map) return canvas.toDataURL('image/png');
 
-				const theme = getSelectedTheme();
-				const color = theme.route || '#EF4444';
+			const canvasScale = canvas.width / Math.max(1, effectiveWidth);
+			const zoom = map.getZoom();
+			const center = map.getCenter();
+			const scaleMap = Math.pow(2, zoom) * 256;
+			const centerPoint = project(center.lat, center.lng, scaleMap);
+			const projectToCanvas = (lat, lon) => {
+				const p = project(lat, lon, scaleMap);
+				return {
+					x: (canvas.width / 2) + (p.x - centerPoint.x) * canvasScale,
+					y: (canvas.height / 2) + (p.y - centerPoint.y) * canvasScale,
+				};
+			};
 
-				for (const markerData of state.markers) {
-					const markerPoint = project(markerData.lat, markerData.lon, scaleMap);
-					const x = (canvas.width / 2) + (markerPoint.x - centerPoint.x);
-					const y = (canvas.height / 2) + (markerPoint.y - centerPoint.y);
-					await drawMarkerToCtx(ctx, x, y, color);
-				}
+			const theme = getSelectedTheme();
+			const artisticTheme = getSelectedArtisticTheme();
+			const themeBg = theme.background || '#ffffff';
+			const routeColor = theme.route || '#EF4444';
+
+			if (state.showRoute && Array.isArray(state.routeGeometry) && state.routeGeometry.length >= 2) {
+				const points = state.routeGeometry.map(c => projectToCanvas(c[1], c[0]));
+				drawComplexRouteToCtx(ctx, points, routeColor, themeBg, canvasScale);
 			}
 
-			if (state.showRoute) {
-				const map = getMapInstance();
-				const zoom = map.getZoom();
-				const center = map.getCenter();
-				const scaleMap = Math.pow(2, zoom) * 256;
-				const centerPoint = project(center.lat, center.lng, scaleMap);
-
-				const theme = getSelectedTheme();
-				const themeBg = theme.background || '#ffffff';
-				const routeColor = theme.route || '#EF4444';
-
-				const via = state.routeViaPoints || [];
-				const geometry = (state.routeGeometry && state.routeGeometry.length > 0)
-					? state.routeGeometry
-					: [[state.routeStartLon, state.routeStartLat], ...via.map(p => [p.lon, p.lat]), [state.routeEndLon, state.routeEndLat]];
-
-				const points = geometry.map(c => {
-					const p = project(c[1], c[0], scaleMap);
-					return {
-						x: (canvas.width / 2) + (p.x - centerPoint.x),
-						y: (canvas.height / 2) + (p.y - centerPoint.y)
-					};
-				});
-
-				drawComplexRouteToCtx(ctx, points, routeColor, themeBg, scaleFactor);
+			if (state.showMarker && state.markers && state.markers.length > 0) {
+				for (const markerData of state.markers) {
+					const { x, y } = projectToCanvas(markerData.lat, markerData.lon);
+					await drawMarkerToCtx(ctx, x, y, markerData, state, theme, artisticTheme, canvasScale);
+				}
 			}
 
 			return canvas.toDataURL('image/png');
@@ -369,42 +336,36 @@ function drawComplexRouteToCtx(ctx, points, color, themeBg = '#ffffff', scaleFac
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
 	ctx.stroke();
-
-	const drawPoint = (x, y, label) => {
-		const dotSize = 12 * scaleFactor;
-		ctx.beginPath();
-		ctx.arc(x, y, dotSize, 0, Math.PI * 2);
-		ctx.fillStyle = '#ffffff';
-		ctx.fill();
-		ctx.strokeStyle = '#0f172a';
-		ctx.lineWidth = 1.5 * scaleFactor;
-		ctx.stroke();
-
-		ctx.fillStyle = '#0f172a';
-		ctx.font = `bold ${10 * scaleFactor}px sans-serif`;
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'middle';
-		ctx.fillText(label, x, y);
-	};
-	drawPoint(points[0].x, points[0].y, 'A');
-	drawPoint(points[points.length - 1].x, points[points.length - 1].y, 'B');
-
-	drawPoint(points[0].x, points[0].y, 'A');
-	drawPoint(points[points.length - 1].x, points[points.length - 1].y, 'B');
 }
 
-async function drawMarkerToCtx(ctx, x, y, color) {
-	const { state } = await import('./state.js');
-	const iconType = state.markerIcon || 'pin';
-	const baseSize = 40;
-	const size = Math.round(baseSize * (state.markerSize || 1));
-	const svgString = markerIcons[iconType] || markerIcons.pin;
-	const svg = svgString
-		.replace('currentColor', color)
-		.replace('width="100"', `width="${size}"`)
-		.replace('height="100"', `height="${size}"`);
+function traceRoundRect(ctx, x, y, w, h, r) {
+	const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+	ctx.beginPath();
+	ctx.moveTo(x + radius, y);
+	ctx.lineTo(x + w - radius, y);
+	ctx.arcTo(x + w, y, x + w, y + radius, radius);
+	ctx.lineTo(x + w, y + h - radius);
+	ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+	ctx.lineTo(x + radius, y + h);
+	ctx.arcTo(x, y + h, x, y + h - radius, radius);
+	ctx.lineTo(x, y + radius);
+	ctx.arcTo(x, y, x + radius, y, radius);
+	ctx.closePath();
+}
 
-	return new Promise((resolve) => {
+const markerImageCache = new Map();
+
+function loadMarkerSvgImage(iconType, color, sizePx) {
+	const key = `${iconType}|${color}|${Math.round(sizePx)}`;
+	if (markerImageCache.has(key)) return markerImageCache.get(key);
+
+	const promise = new Promise((resolve) => {
+		const svgString = markerIcons[iconType] || markerIcons.pin;
+		const svg = svgString
+			.replace('currentColor', color)
+			.replace('width="100"', `width="${sizePx}"`)
+			.replace('height="100"', `height="${sizePx}"`);
+
 		const img = new Image();
 		let url;
 		try {
@@ -412,28 +373,66 @@ async function drawMarkerToCtx(ctx, x, y, color) {
 		} catch {
 			url = 'data:image/svg+xml,' + encodeURIComponent(svg);
 		}
-		img.onload = () => {
-			const anchorX = size / 2;
-			const anchorY = iconType === 'pin' ? size : size / 2;
-			ctx.drawImage(img, x - anchorX, y - anchorY, size, size);
-			resolve();
-		};
-		img.onerror = () => resolve();
+		img.onload = () => resolve(img);
+		img.onerror = () => resolve(null);
 		img.src = url;
 	});
+
+	markerImageCache.set(key, promise);
+	return promise;
+}
+
+async function drawMarkerToCtx(ctx, x, y, markerData, currentState, standardTheme, artisticTheme, scaleFactor = 1) {
+	const metrics = getMarkerLabelMetrics(markerData, currentState);
+	const colors = getMarkerThemeColors(currentState, standardTheme, artisticTheme);
+	const size = metrics.size * scaleFactor;
+
+	if (!metrics.labelOnly) {
+		const img = await loadMarkerSvgImage(metrics.iconType, colors.iconColor, size);
+		if (img) {
+			const anchorY = metrics.iconType === 'pin' ? size : size / 2;
+			ctx.drawImage(img, x - size / 2, y - anchorY, size, size);
+		}
+	}
+
+	if (hasMarkerLabel(markerData)) {
+		const fontSize = metrics.fontSize * scaleFactor;
+		const borderWidth = metrics.borderWidth * scaleFactor;
+
+		ctx.save();
+		ctx.font = `${metrics.fontWeight} ${fontSize}px ${metrics.fontFamily}`;
+		const textWidth = ctx.measureText(markerData.label).width;
+		const box = getLabelCanvasBox(metrics, textWidth, x, y, scaleFactor);
+
+		traceRoundRect(ctx, box.boxLeft, box.boxTop, box.boxWidth, box.boxHeight, box.radius);
+		ctx.fillStyle = colors.pillBg;
+		ctx.fill();
+		ctx.lineWidth = borderWidth;
+		ctx.strokeStyle = colors.borderColor;
+		ctx.stroke();
+
+		ctx.fillStyle = colors.labelTextColor;
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(markerData.label, box.textX, box.textY);
+		ctx.restore();
+	}
 }
 
 export async function exportToPNG(element, filename, statusElement, options = {}) {
 	if (statusElement) statusElement.classList.remove('hidden');
 
 	try {
+		if (document.fonts) {
+			try {
+				if (document.fonts.load) await document.fonts.load("600 28px 'Outfit'");
+				if (document.fonts.ready) await document.fonts.ready;
+			} catch (e) { }
+		}
+
 		const snapshot = await captureMapSnapshot();
 		const targetWidth = state.width;
 		const targetHeight = state.height;
-
-		if (document.fonts && document.fonts.ready) {
-			try { await document.fonts.ready; } catch (e) { }
-		}
 
 		// Use target dimensions rather than offsetWidth/offsetHeight: #poster-container has a
 		// CSS size transition, so reading live offsets right after a preset click can capture

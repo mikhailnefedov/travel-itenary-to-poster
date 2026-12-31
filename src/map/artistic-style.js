@@ -1,6 +1,7 @@
 import { state } from '../core/state.js';
 
 export function generateMapLibreStyle(theme) {
+	const hasRoute = Array.isArray(state.routeGeometry) && state.routeGeometry.length >= 2 && state.showRoute;
 	const style = {
 		version: 8,
 		names: theme.name,
@@ -11,14 +12,16 @@ export function generateMapLibreStyle(theme) {
 			},
 			'route-source': {
 				type: 'geojson',
-				data: {
-					type: 'Feature',
-					properties: {},
-					geometry: {
-						type: 'LineString',
-						coordinates: [[state.routeStartLon, state.routeStartLat], [state.routeEndLon, state.routeEndLat]]
+				data: (Array.isArray(state.routeGeometry) && state.routeGeometry.length >= 2)
+					? {
+						type: 'Feature',
+						properties: {},
+						geometry: {
+							type: 'LineString',
+							coordinates: state.routeGeometry
+						}
 					}
-				}
+					: { type: 'FeatureCollection', features: [] }
 			}
 		},
 		layers: [
@@ -96,7 +99,7 @@ export function generateMapLibreStyle(theme) {
 				layout: {
 					'line-cap': 'round',
 					'line-join': 'round',
-					'visibility': state.showRoute ? 'visible' : 'none'
+					'visibility': hasRoute ? 'visible' : 'none'
 				},
 				paint: {
 					'line-color': theme.bg || '#ffffff',
@@ -110,7 +113,7 @@ export function generateMapLibreStyle(theme) {
 				layout: {
 					'line-cap': 'round',
 					'line-join': 'round',
-					'visibility': state.showRoute ? 'visible' : 'none'
+					'visibility': hasRoute ? 'visible' : 'none'
 				},
 				paint: {
 					'line-color': theme.route || '#EF4444',

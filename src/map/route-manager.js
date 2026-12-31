@@ -1,480 +1,159 @@
 import L from 'leaflet';
-import maplibregl from 'maplibre-gl';
-import { state, updateState, getSelectedTheme, getSelectedArtisticTheme } from '../core/state.js';
-import { findBestInsertIndex } from '../core/utils.js';
-import { fetchOSRMRoute } from '../core/routing.js';
+import { state, getSelectedTheme, getSelectedArtisticTheme } from '../core/state.js';
+import { normalizeRouteGeometry, getRouteBounds } from '../core/route-import.js';
 import { getMap, getArtisticMap } from './map-init.js';
 
-let routeStartMarker = null;
-let routeEndMarker = null;
-let routeLine = null;
+const ROUTE_LINE_WIDTH = 4;
+const ROUTE_CASING_WIDTH = 9;
+
 let routeLineCasing = null;
-let ghostMarker = null;
-let viaMarkers = [];
-let artisticViaMarkers = [];
-let artisticRouteStartMarker = null;
-let artisticRouteEndMarker = null;
-let isSyncing = false;
+let routeLine = null;
 
-export async function updateRouteGeometry() {
-	const points = [
-		[state.routeStartLat, state.routeStartLon],
-		...(state.routeViaPoints || []).map(p => [p.lat, p.lon]),
-		[state.routeEndLat, state.routeEndLon]
-	];
-	const coords = await fetchOSRMRoute(points);
-	updateState({ routeGeometry: coords });
-	syncRouteMarkers();
+function getActiveRouteCoords(currentState) {
+	if (!currentState || !currentState.showRoute) return [];
+	const coords = Array.isArray(currentState.routeGeometry) ? currentState.routeGeometry : [];
+	return coords.length >= 2 ? coords : [];
 }
 
-export function insertViaPoint(lat, lon) {
-	const via = [...(state.routeViaPoints || [])];
-	const routePoints = [
-		{ lat: state.routeStartLat, lon: state.routeStartLon },
-		...via,
-		{ lat: state.routeEndLat, lon: state.routeEndLon }
-	];
-	const index = findBestInsertIndex(lat, lon, routePoints);
-
-	via.splice(index, 0, { lat, lon });
-
-	updateState({ routeViaPoints: via });
-	updateRouteGeometry();
+function emptyRouteGeoJson() {
+	return { type: 'FeatureCollection', features: [] };
 }
 
-export function updateRouteStyles(state) {
+function routeGeoJson(coords) {
+	if (!coords || coords.length < 2) return emptyRouteGeoJson();
+	return {
+		type: 'Feature',
+		properties: {},
+		geometry: {
+			type: 'LineString',
+			coordinates: coords
+		}
+	};
+}
+
+function removeLeafletRoute() {
+	if (routeLineCasing) { routeLineCasing.remove(); routeLineCasing = null; }
+	if (routeLine) { routeLine.remove(); routeLine = null; }
+}
+
+function setArtisticLayerVisibility(artisticMap, visible) {
+	if (!artisticMap) return;
+	for (const id of ['route-line', 'route-line-casing', 'route-line-glow']) {
+		if (artisticMap.getLayer(id)) {
+			try {
+				artisticMap.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+			} catch (e) { }
+		}
+	}
+}
+
+export function updateRouteStyles(currentState = state) {
 	const map = getMap();
 	const artisticMap = getArtisticMap();
 
-	if (!map) return;
-
-	const isArtistic = state.renderMode === 'artistic';
+	const isArtistic = currentState.renderMode === 'artistic';
 	const theme = isArtistic ? getSelectedArtisticTheme() : getSelectedTheme();
-	const color = theme.route || '#EF4444';
-	const casingColor = isArtistic ? (theme.bg || '#ffffff') : (theme.background || '#ffffff');
+	const color = (theme && theme.route) || '#EF4444';
+	const casingColor = isArtistic
+		? ((theme && theme.bg) || '#ffffff')
+		: ((theme && theme.background) || (theme && theme.bg) || '#ffffff');
 
-	if (state.showRoute) {
-		const start = [state.routeStartLat, state.routeStartLon];
-		const end = [state.routeEndLat, state.routeEndLon];
+	const coords = getActiveRouteCoords(currentState);
+	const hasRoute = coords.length >= 2;
+	const latlngs = hasRoute ? coords.map(c => [c[1], c[0]]) : [];
 
-		const routeMarkerHtml = (label) => `
-			<div class="w-6 h-6 bg-white border-2 border-slate-900 rounded-full shadow-lg flex items-center justify-center text-[10px] font-black text-slate-900 ring-2 ring-white/50">${label}</div>
-		`;
-
-		if (!routeStartMarker) {
-			routeStartMarker = L.marker(start, {
-				draggable: true,
-				icon: L.divIcon({
-					className: 'route-marker-a',
-					html: routeMarkerHtml('A'),
-					iconSize: [24, 24],
-					iconAnchor: [12, 12]
-				})
-			}).addTo(map);
-			routeStartMarker.on('drag', () => {
-				if (isSyncing) return;
-				isSyncing = true;
-				const pos = routeStartMarker.getLatLng();
-				updateState({ routeStartLat: pos.lat, routeStartLon: pos.lng });
-				syncRouteMarkers(false);
-				isSyncing = false;
-			});
-			routeStartMarker.on('dragend', updateRouteGeometry);
-		} else {
-			if (!isSyncing) routeStartMarker.setLatLng(start).addTo(map);
-		}
-
-		if (!routeEndMarker) {
-			routeEndMarker = L.marker(end, {
-				draggable: true,
-				icon: L.divIcon({
-					className: 'route-marker-b',
-					html: routeMarkerHtml('B'),
-					iconSize: [24, 24],
-					iconAnchor: [12, 12]
-				})
-			}).addTo(map);
-			routeEndMarker.on('drag', () => {
-				if (isSyncing) return;
-				isSyncing = true;
-				const pos = routeEndMarker.getLatLng();
-				updateState({ routeEndLat: pos.lat, routeEndLon: pos.lng });
-				syncRouteMarkers(false);
-				isSyncing = false;
-			});
-			routeEndMarker.on('dragend', updateRouteGeometry);
-		} else {
-			if (!isSyncing) routeEndMarker.setLatLng(end).addTo(map);
-		}
-
-		const via = state.routeViaPoints || [];
-		const routeCoords = (state.routeGeometry && state.routeGeometry.length > 0)
-			? state.routeGeometry.map(c => [c[1], c[0]])
-			: [start, ...via.map(p => [p.lat, p.lon]), end];
-
-		if (!routeLineCasing) {
-			routeLineCasing = L.polyline(routeCoords, { color: casingColor, weight: 9, opacity: 1.0, lineCap: 'round' }).addTo(map);
-		} else {
-			if (!isSyncing) routeLineCasing.setLatLngs(routeCoords).setStyle({ color: casingColor, weight: 9 }).addTo(map);
-		}
-
-		if (!routeLine) {
-			routeLine = L.polyline(routeCoords, {
-				color: color,
-				weight: 20,
-				opacity: 0,
-				interactive: true
-			}).addTo(map);
-
-			const visibleLine = L.polyline(routeCoords, {
-				color: color,
-				weight: 4,
-				opacity: 1.0,
-				lineCap: 'round',
-				interactive: false
-			}).addTo(map);
-
-			routeLine._visibleLine = visibleLine;
-
-			routeLine.on('mouseover', () => {
-				if (isSyncing) return;
-				if (!ghostMarker) {
-					ghostMarker = L.marker([0, 0], {
-						interactive: false,
-						icon: L.divIcon({
-							className: 'ghost-point',
-							html: `<div class="w-3 h-3 bg-white/90 border-2 border-slate-400 rounded-full shadow-sm scale-90"></div>`,
-							iconSize: [12, 12],
-							iconAnchor: [6, 6]
-						})
-					}).addTo(map);
-				}
-				const el = ghostMarker.getElement();
-				if (el) el.style.display = 'block';
-			});
-
-			routeLine.on('mousemove', (e) => {
-				if (isSyncing) return;
-				if (ghostMarker) {
-					ghostMarker.setLatLng(e.latlng);
-					const el = ghostMarker.getElement();
-					if (el && el.style.display === 'none') el.style.display = 'block';
-				}
-			});
-
-			routeLine.on('mouseout', () => {
-				if (ghostMarker) {
-					const el = ghostMarker.getElement();
-					if (el) el.style.display = 'none';
-				}
-			});
-
-			routeLine.on('mousedown', (e) => {
-				L.DomEvent.stopPropagation(e);
-				const startPos = e.containerPoint;
-				let pointAdded = false;
-				let index = -1;
-
-				if (ghostMarker) {
-					const el = ghostMarker.getElement();
-					if (el) el.style.display = 'none';
-				}
-
-				isSyncing = true;
-				map.dragging.disable();
-
-				const onMouseMove = (me) => {
-					const currentPos = me.containerPoint;
-					const dist = startPos.distanceTo(currentPos);
-
-					if (!pointAdded && dist > 5) {
-						const via = [...(state.routeViaPoints || [])];
-						const routePoints = [
-							{ lat: state.routeStartLat, lon: state.routeStartLon },
-							...via,
-							{ lat: state.routeEndLat, lon: state.routeEndLon }
-						];
-						index = findBestInsertIndex(me.latlng.lat, me.latlng.lng, routePoints);
-						via.splice(index, 0, { lat: me.latlng.lat, lon: me.latlng.lng });
-						updateState({ routeViaPoints: via });
-						pointAdded = true;
-					}
-
-					if (pointAdded && index !== -1) {
-						const v = [...state.routeViaPoints];
-						v[index] = { lat: me.latlng.lat, lon: me.latlng.lng };
-						updateState({ routeViaPoints: v });
-						syncRouteMarkers(false);
-					}
-				};
-
-				const onMouseUp = () => {
-					map.off('mousemove', onMouseMove);
-					map.off('mouseup', onMouseUp);
-					map.dragging.enable();
-					isSyncing = false;
-					if (pointAdded) {
-						updateRouteGeometry();
-					}
-				};
-
-				map.on('mousemove', onMouseMove);
-				map.on('mouseup', onMouseUp);
-			});
-		} else {
-			if (!isSyncing) {
-				routeLine.setLatLngs(routeCoords).addTo(map);
-				if (routeLine._visibleLine) {
-					routeLine._visibleLine.setLatLngs(routeCoords).setStyle({ color: color, weight: 4 }).addTo(map);
-				}
-			}
-		}
-
-		const currentViaData = state.routeViaPoints || [];
-
-		const handleViaDrag = (idx, newLatLng) => {
-			if (isSyncing) return;
-			isSyncing = true;
-			const v = [...(state.routeViaPoints || [])];
-			v[idx] = { lat: newLatLng.lat, lon: newLatLng.lng };
-			updateState({ routeViaPoints: v });
-			syncRouteMarkers(false);
-			isSyncing = false;
-		};
-
-		if (viaMarkers.length !== currentViaData.length) {
-			viaMarkers.forEach(m => m.remove());
-			viaMarkers = [];
-			currentViaData.forEach((p, idx) => {
-				const dm = L.marker([p.lat, p.lon], {
-					draggable: true,
-					icon: L.divIcon({
-						className: 'via-point',
-						html: `<div class="w-3.5 h-3.5 bg-white border-2 border-slate-700 rounded-full shadow-sm hover:scale-125 transition-transform cursor-grab"></div>`,
-						iconSize: [14, 14],
-						iconAnchor: [7, 7]
-					})
+	if (map) {
+		if (hasRoute) {
+			if (!routeLineCasing) {
+				routeLineCasing = L.polyline(latlngs, {
+					color: casingColor,
+					weight: ROUTE_CASING_WIDTH,
+					opacity: 1.0,
+					lineCap: 'round',
+					lineJoin: 'round',
+					interactive: false
 				}).addTo(map);
+			} else {
+				routeLineCasing.setLatLngs(latlngs).setStyle({ color: casingColor, weight: ROUTE_CASING_WIDTH });
+				if (!map.hasLayer(routeLineCasing)) routeLineCasing.addTo(map);
+			}
 
-				dm.on('drag', (e) => handleViaDrag(idx, e.target.getLatLng()));
-				dm.on('dragend', () => { isSyncing = false; updateRouteGeometry(); });
-				dm.on('dblclick', (e) => {
-					L.DomEvent.stopPropagation(e);
-					const v = [...state.routeViaPoints];
-					v.splice(idx, 1);
-					updateState({ routeViaPoints: v });
-					updateRouteGeometry();
-				});
-				viaMarkers.push(dm);
-			});
+			if (!routeLine) {
+				routeLine = L.polyline(latlngs, {
+					color: color,
+					weight: ROUTE_LINE_WIDTH,
+					opacity: 1.0,
+					lineCap: 'round',
+					lineJoin: 'round',
+					interactive: false
+				}).addTo(map);
+			} else {
+				routeLine.setLatLngs(latlngs).setStyle({ color: color, weight: ROUTE_LINE_WIDTH });
+				if (!map.hasLayer(routeLine)) routeLine.addTo(map);
+			}
 		} else {
-			if (!isSyncing) {
-				viaMarkers.forEach((m, idx) => {
-					const p = currentViaData[idx];
-					m.setLatLng([p.lat, p.lon]);
-				});
-			}
+			removeLeafletRoute();
 		}
-
-		if (artisticMap) {
-			if (artisticViaMarkers.length !== currentViaData.length) {
-				artisticViaMarkers.forEach(m => m.remove());
-				artisticViaMarkers = currentViaData.map((p, idx) => {
-					const el = document.createElement('div');
-					el.className = 'artistic-via-point';
-					el.style.width = '24px';
-					el.style.height = '24px';
-					el.style.display = 'flex';
-					el.style.alignItems = 'center';
-					el.style.justifyContent = 'center';
-					el.style.zIndex = '990';
-					el.innerHTML = `<div style="width: 12px; height: 12px; background: white; border: 2px solid #333; border-radius: 50%; box-shadow: 0 0 4px rgba(0,0,0,0.4); cursor: grab;"></div>`;
-
-					const am = new maplibregl.Marker({ element: el, draggable: true })
-						.setLngLat([p.lon, p.lat])
-						.addTo(artisticMap);
-
-					am.on('drag', () => {
-						if (isSyncing) return;
-						isSyncing = true;
-						const pos = am.getLngLat();
-						const v = [...state.routeViaPoints];
-						v[idx] = { lat: pos.lat, lon: pos.lng };
-						updateState({ routeViaPoints: v });
-						syncRouteMarkers(false);
-						isSyncing = false;
-					});
-
-					am.on('dragend', updateRouteGeometry);
-
-					el.addEventListener('dblclick', (e) => {
-						e.preventDefault();
-						e.stopPropagation();
-						const v = [...state.routeViaPoints];
-						v.splice(idx, 1);
-						updateState({ routeViaPoints: v });
-						updateRouteGeometry();
-					});
-
-					return am;
-				});
-			} else {
-				if (!isSyncing) {
-					artisticViaMarkers.forEach((m, idx) => {
-						const p = currentViaData[idx];
-						if (p) m.setLngLat([p.lon, p.lat]);
-					});
-				}
-			}
-		}
-
-		if (artisticMap) {
-			if (!artisticRouteStartMarker) {
-				const el = document.createElement('div');
-				el.className = 'route-marker-a';
-				el.style.width = '24px';
-				el.style.height = '24px';
-				el.style.display = 'flex';
-				el.style.alignItems = 'center';
-				el.style.justifyContent = 'center';
-				el.style.zIndex = '1000';
-				el.innerHTML = routeMarkerHtml('A');
-				artisticRouteStartMarker = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([start[1], start[0]]).addTo(artisticMap);
-				artisticRouteStartMarker.on('drag', () => {
-					if (isSyncing) return;
-					isSyncing = true;
-					const pos = artisticRouteStartMarker.getLngLat();
-					updateState({ routeStartLat: pos.lat, routeStartLon: pos.lng });
-					syncRouteMarkers(false);
-					isSyncing = false;
-				});
-				artisticRouteStartMarker.on('dragend', updateRouteGeometry);
-			} else {
-				if (!isSyncing) artisticRouteStartMarker.setLngLat([start[1], start[0]]).addTo(artisticMap);
-			}
-
-			if (!artisticRouteEndMarker) {
-				const el = document.createElement('div');
-				el.className = 'route-marker-b';
-				el.style.width = '24px';
-				el.style.height = '24px';
-				el.style.display = 'flex';
-				el.style.alignItems = 'center';
-				el.style.justifyContent = 'center';
-				el.style.zIndex = '1000';
-				el.innerHTML = routeMarkerHtml('B');
-				artisticRouteEndMarker = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([end[1], end[0]]).addTo(artisticMap);
-				artisticRouteEndMarker.on('drag', () => {
-					if (isSyncing) return;
-					isSyncing = true;
-					const pos = artisticRouteEndMarker.getLngLat();
-					updateState({ routeEndLat: pos.lat, routeEndLon: pos.lng });
-					syncRouteMarkers(false);
-					isSyncing = false;
-				});
-				artisticRouteEndMarker.on('dragend', updateRouteGeometry);
-			} else {
-				if (!isSyncing) artisticRouteEndMarker.setLngLat([end[1], end[0]]).addTo(artisticMap);
-			}
-
-			const source = artisticMap.getSource('route-source');
-			if (source && !isSyncing) {
-				source.setData({
-					type: 'Feature',
-					properties: {},
-					geometry: {
-						type: 'LineString',
-						coordinates: (state.routeGeometry && state.routeGeometry.length > 0) ? state.routeGeometry : [[state.routeStartLon, state.routeStartLat], [state.routeEndLon, state.routeEndLat]]
-					}
-				});
-			}
-			if (artisticMap.getLayer('route-line')) {
-				artisticMap.setLayoutProperty('route-line', 'visibility', 'visible');
-				artisticMap.setPaintProperty('route-line', 'line-color', color);
-			}
-			if (artisticMap.getLayer('route-line-casing')) {
-				artisticMap.setLayoutProperty('route-line-casing', 'visibility', 'visible');
-				artisticMap.setPaintProperty('route-line-casing', 'line-color', theme.bg || '#ffffff');
-			}
-			if (artisticMap.getLayer('route-line-glow')) {
-				artisticMap.setLayoutProperty('route-line-glow', 'visibility', 'visible');
-				artisticMap.setPaintProperty('route-line-glow', 'line-color', color);
-			}
-		}
-	} else {
-		if (routeStartMarker) { routeStartMarker.remove(); routeStartMarker = null; }
-		if (routeEndMarker) { routeEndMarker.remove(); routeEndMarker = null; }
-		if (routeLine) {
-			if (routeLine._visibleLine) routeLine._visibleLine.remove();
-			routeLine.remove();
-			routeLine = null;
-		}
-		if (routeLineCasing) { routeLineCasing.remove(); routeLineCasing = null; }
-		if (ghostMarker) { ghostMarker.remove(); ghostMarker = null; }
-		viaMarkers.forEach(m => m.remove());
-		viaMarkers = [];
-		artisticViaMarkers.forEach(m => m.remove());
-		artisticViaMarkers = [];
-		if (artisticRouteStartMarker) { artisticRouteStartMarker.remove(); artisticRouteStartMarker = null; }
-		if (artisticRouteEndMarker) { artisticRouteEndMarker.remove(); artisticRouteEndMarker = null; }
-		if (artisticMap) {
-			if (artisticMap.getLayer('route-line')) artisticMap.setLayoutProperty('route-line', 'visibility', 'none');
-			if (artisticMap.getLayer('route-line-casing')) artisticMap.setLayoutProperty('route-line-casing', 'visibility', 'none');
-			if (artisticMap.getLayer('route-line-glow')) artisticMap.setLayoutProperty('route-line-glow', 'visibility', 'none');
-		}
-	}
-}
-
-export function syncRouteMarkers(applyGeometry = true) {
-	const map = getMap();
-	const artisticMap = getArtisticMap();
-
-	if (routeStartMarker) routeStartMarker.setLatLng([state.routeStartLat, state.routeStartLon]);
-	if (routeEndMarker) routeEndMarker.setLatLng([state.routeEndLat, state.routeEndLon]);
-
-	const via = state.routeViaPoints || [];
-	const points = [
-		[state.routeStartLat, state.routeStartLon],
-		...via.map(p => [p.lat, p.lon]),
-		[state.routeEndLat, state.routeEndLon]
-	];
-
-	const routeCoords = (state.routeGeometry && state.routeGeometry.length > 0 && applyGeometry)
-		? state.routeGeometry.map(c => [c[1], c[0]])
-		: points;
-
-	if (routeLine) {
-		routeLine.setLatLngs(routeCoords);
-		if (routeLine._visibleLine) routeLine._visibleLine.setLatLngs(routeCoords);
-	}
-	if (routeLineCasing) routeLineCasing.setLatLngs(routeCoords);
-
-	if (viaMarkers.length === via.length) {
-		viaMarkers.forEach((m, i) => m.setLatLng([via[i].lat, via[i].lon]));
-	}
-
-	if (artisticRouteStartMarker) artisticRouteStartMarker.setLngLat([state.routeStartLon, state.routeStartLat]);
-	if (artisticRouteEndMarker) artisticRouteEndMarker.setLngLat([state.routeEndLon, state.routeEndLat]);
-
-	if (artisticViaMarkers.length === via.length) {
-		artisticViaMarkers.forEach((m, i) => m.setLngLat([via[i].lon, via[i].lat]));
 	}
 
 	if (artisticMap) {
 		const source = artisticMap.getSource('route-source');
-		if (source) {
-			const artisticCoords = (state.routeGeometry && state.routeGeometry.length > 0 && applyGeometry)
-				? state.routeGeometry
-				: points.map(p => [p[1], p[0]]);
+		if (source && typeof source.setData === 'function') {
+			try {
+				source.setData(routeGeoJson(coords));
+			} catch (e) { }
+		}
 
-			source.setData({
-				type: 'Feature',
-				properties: {},
-				geometry: {
-					type: 'LineString',
-					coordinates: artisticCoords
-				}
-			});
+		setArtisticLayerVisibility(artisticMap, hasRoute);
+
+		if (artisticMap.getLayer('route-line')) {
+			try {
+				artisticMap.setPaintProperty('route-line', 'line-color', color);
+				artisticMap.setPaintProperty('route-line', 'line-width', ROUTE_LINE_WIDTH);
+			} catch (e) { }
+		}
+		if (artisticMap.getLayer('route-line-casing')) {
+			try {
+				artisticMap.setPaintProperty('route-line-casing', 'line-color', isArtistic ? ((theme && theme.bg) || '#ffffff') : casingColor);
+				artisticMap.setPaintProperty('route-line-casing', 'line-width', ROUTE_CASING_WIDTH);
+			} catch (e) { }
+		}
+		if (artisticMap.getLayer('route-line-glow')) {
+			try {
+				artisticMap.setPaintProperty('route-line-glow', 'line-color', color);
+			} catch (e) { }
 		}
 	}
+}
+
+export function syncRouteMarkers() {
+	updateRouteStyles(state);
+}
+
+export function fitRouteToView(options = {}) {
+	const coords = normalizeRouteGeometry(state.routeGeometry);
+	if (coords.length < 2) return false;
+	const b = getRouteBounds(coords);
+	if (!b) return false;
+
+	const padding = options.padding ?? 48;
+	const maxZoom = options.maxZoom ?? 14;
+	const animate = options.animate !== false;
+
+	const map = getMap();
+	const artisticMap = getArtisticMap();
+
+	if (state.renderMode === 'artistic' && artisticMap) {
+		artisticMap.fitBounds(
+			[[b.minLon, b.minLat], [b.maxLon, b.maxLat]],
+			{ padding, maxZoom, duration: animate ? 600 : 0 }
+		);
+		if (map) map.fitBounds([[b.minLat, b.minLon], [b.maxLat, b.maxLon]], { padding: [padding, padding], maxZoom, animate: false });
+	} else if (map) {
+		map.fitBounds([[b.minLat, b.minLon], [b.maxLat, b.maxLon]], { padding: [padding, padding], maxZoom, animate });
+		if (artisticMap) artisticMap.jumpTo({ center: [b.centerLon, b.centerLat] });
+	} else {
+		return false;
+	}
+	return true;
 }

@@ -1,6 +1,8 @@
 import { themes } from './themes.js';
 import { artisticThemes } from './artistic-themes.js';
 import { loadCustomThemes } from './custom-themes.js';
+import { normalizeMarkers, normalizeMarkerLabelSize, DEFAULT_MARKER_LABEL_SIZE, createMarker } from './marker-labels.js';
+import { normalizeRouteGeometry } from './route-import.js';
 
 let observers = [];
 
@@ -33,17 +35,13 @@ export const defaultState = {
 	matBorderOpacity: 1,
 	showMarker: false,
 	markers: [
-		{ lat: -6.2088, lon: 106.8456 }
+		createMarker(-6.2088, 106.8456)
 	],
 	markerIcon: 'pin',
 	markerSize: 1,
+	markerLabelSize: DEFAULT_MARKER_LABEL_SIZE,
 	showRoute: false,
-	routeStartLat: -6.2088,
-	routeStartLon: 106.8456,
-	routeEndLat: -6.2150,
-	routeEndLon: 106.8550,
 	routeGeometry: [],
-	routeViaPoints: [],
 	overlayX: 0.5,
 	overlayY: 0.85,
 	showCountry: true,
@@ -80,12 +78,9 @@ const SAVED_KEYS = [
 	'markers',
 	'markerIcon',
 	'markerSize',
+	'markerLabelSize',
 	'showRoute',
-	'routeStartLat',
-	'routeStartLon',
-	'routeEndLat',
-	'routeEndLon',
-	'routeViaPoints',
+	'routeGeometry',
 	'overlayX',
 	'overlayY',
 	'showCountry',
@@ -120,8 +115,16 @@ function saveSettings() {
 
 loadSettings();
 
+state.markers = normalizeMarkers(state.markers);
+state.routeGeometry = normalizeRouteGeometry(state.routeGeometry);
+state.markerLabelSize = normalizeMarkerLabelSize(state.markerLabelSize);
+
 export function updateState(partialState) {
-	Object.assign(state, partialState);
+	const next = { ...partialState };
+	if ('markers' in next) next.markers = normalizeMarkers(next.markers);
+	if ('routeGeometry' in next) next.routeGeometry = normalizeRouteGeometry(next.routeGeometry);
+	if ('markerLabelSize' in next) next.markerLabelSize = normalizeMarkerLabelSize(next.markerLabelSize);
+	Object.assign(state, next);
 	saveSettings();
 	notifyObservers();
 }

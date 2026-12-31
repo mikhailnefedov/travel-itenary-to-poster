@@ -123,8 +123,13 @@ body.loaded {
 		@apply bg-slate-200 rounded-full hover:bg-slate-300;
 	}
 
-	.custom-marker {
-		@apply flex items-center justify-center;
+	.marker-anchor {
+		pointer-events: auto;
+	}
+
+	.custom-marker-anchor {
+		background: transparent !important;
+		border: none !important;
 	}
 
 	.marker-pin {

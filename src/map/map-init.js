@@ -1,9 +1,7 @@
 import L from 'leaflet';
 import maplibregl from 'maplibre-gl';
 import { state, updateState } from '../core/state.js';
-import { markerIcons } from '../core/marker-icons.js';
-import { findBestInsertIndex } from '../core/utils.js';
-import { updateRouteGeometry, syncRouteMarkers } from './route-manager.js';
+import { updateRouteStyles, syncRouteMarkers } from './route-manager.js';
 import { generateMapLibreStyle } from './artistic-style.js';
 import { clearMarkers } from './marker-manager.js';
 
@@ -61,7 +59,7 @@ export function initMap(containerId, initialCenter, initialZoom, initialTileUrl)
 	}
 
 	if (state.showRoute) {
-		updateRouteGeometry();
+		updateRouteStyles(state);
 	}
 
 	return map;
@@ -91,7 +89,9 @@ function initArtisticMap(containerId, center, zoom) {
 			artisticMap.setStyle(next);
 		} else {
 			styleChangeInProgress = false;
+			setTimeout(() => updateRouteStyles(state), 0);
 		}
+		artisticMap.once('idle', () => updateRouteStyles(state));
 	});
 
 	artisticMap.on('moveend', () => {
@@ -114,61 +114,6 @@ function initArtisticMap(containerId, center, zoom) {
 		isSyncing = false;
 	});
 
-	artisticMap.on('mousedown', 'route-line', (e) => {
-		e.preventDefault();
-		const startPos = e.point;
-		let pointAdded = false;
-		let index = -1;
-
-		isSyncing = true;
-		artisticMap.dragPan.disable();
-
-		const onMouseMove = (me) => {
-			const currentPos = me.point;
-			const dist = Math.sqrt(Math.pow(currentPos.x - startPos.x, 2) + Math.pow(currentPos.y - startPos.y, 2));
-
-			if (!pointAdded && dist > 5) {
-				const via = [...(state.routeViaPoints || [])];
-				const routePoints = [
-					{ lat: state.routeStartLat, lon: state.routeStartLon },
-					...via,
-					{ lat: state.routeEndLat, lon: state.routeEndLon }
-				];
-				index = findBestInsertIndex(me.lngLat.lat, me.lngLat.lng, routePoints);
-				via.splice(index, 0, { lat: me.lngLat.lat, lon: me.lngLat.lng });
-				updateState({ routeViaPoints: via });
-				pointAdded = true;
-			}
-
-			if (pointAdded && index !== -1) {
-				const v = [...state.routeViaPoints];
-				v[index] = { lat: me.lngLat.lat, lon: me.lngLat.lng };
-				updateState({ routeViaPoints: v });
-				syncRouteMarkers(false);
-			}
-		};
-
-		const onMouseUp = () => {
-			artisticMap.off('mousemove', onMouseMove);
-			artisticMap.off('mouseup', onMouseUp);
-			artisticMap.dragPan.enable();
-			isSyncing = false;
-			if (pointAdded) {
-				updateRouteGeometry();
-			}
-		};
-
-		artisticMap.on('mousemove', onMouseMove);
-		artisticMap.on('mouseup', onMouseUp);
-	});
-
-	artisticMap.on('mouseenter', 'route-line', () => {
-		artisticMap.getCanvas().style.cursor = 'crosshair';
-	});
-
-	artisticMap.on('mouseleave', 'route-line', () => {
-		artisticMap.getCanvas().style.cursor = '';
-	});
 }
 
 export function updateArtisticStyle(theme) {
@@ -249,6 +194,6 @@ export function invalidateMapSize() {
 	if (artisticMap) artisticMap.resize();
 }
 
-export { updateRouteStyles, syncRouteMarkers, updateRouteGeometry } from './route-manager.js';
+export { updateRouteStyles, syncRouteMarkers, fitRouteToView } from './route-manager.js';
 export { updateMarkerStyles, updateMarkerIcon, updateMarkerSize, updateMarkerVisibility, updateMarkerPosition } from './marker-manager.js';
 

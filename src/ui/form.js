@@ -11,9 +11,15 @@ import {
 	updateMapTheme,
 	updateMarkerStyles,
 	updateRouteStyles,
-	updateRouteGeometry
+	fitRouteToView
 } from '../map/map-init.js';
 import { searchLocation, formatCoords } from '../map/geocoder.js';
+import { parseRouteInput } from '../core/route-import.js';
+import {
+	createMarker,
+	findOpenMarkerPosition,
+	normalizeMarkerLabelSize,
+} from '../core/marker-labels.js';
 
 
 export function setupControls() {
@@ -170,6 +176,159 @@ export function setupControls() {
 			updateMarkerStyles(state);
 			if (markerSizeValue) markerSizeValue.textContent = `${size}px`;
 		});
+	}
+
+	const markerLabelSizeSlider = document.getElementById('marker-label-size-slider');
+	const markerLabelSizeValue = document.getElementById('marker-label-size-value');
+	if (markerLabelSizeSlider) {
+		markerLabelSizeSlider.addEventListener('input', (e) => {
+			const size = parseInt(e.target.value, 10);
+			updateState({ markerLabelSize: size });
+			if (markerLabelSizeValue) markerLabelSizeValue.textContent = `${size}px`;
+		});
+	}
+
+	const markerListEl = document.getElementById('marker-list');
+	const markerRowMap = new Map();
+
+	const updateMarkerField = (id, patch) => {
+		const current = state.markers || [];
+		if (!current.some(m => m.id === id)) return;
+		updateState({
+			markers: current.map(m => m.id === id ? { ...m, ...patch } : m)
+		});
+	};
+
+	function createMarkerRow(markerData) {
+		const row = document.createElement('div');
+		row.className = 'rounded-xl border border-slate-200 bg-white p-2 space-y-1.5 shadow-sm';
+
+		const topLine = document.createElement('div');
+		topLine.className = 'flex items-center justify-between gap-2';
+
+		const centerBtn = document.createElement('button');
+		centerBtn.type = 'button';
+		centerBtn.title = 'Center map on this marker';
+		centerBtn.className = 'text-[9px] font-mono text-slate-400 hover:text-accent transition-colors truncate text-left';
+
+		const removeBtn = document.createElement('button');
+		removeBtn.type = 'button';
+		removeBtn.title = 'Remove this marker';
+		removeBtn.setAttribute('aria-label', 'Remove marker');
+		removeBtn.className = 'shrink-0 w-5 h-5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center text-sm font-bold leading-none transition-colors';
+		removeBtn.textContent = '×';
+
+		topLine.appendChild(centerBtn);
+		topLine.appendChild(removeBtn);
+
+		const input = document.createElement('input');
+		input.type = 'text';
+		input.maxLength = 120;
+		input.placeholder = 'Label e.g. 21.12 Antwerpen';
+		input.className = 'input-field text-xs py-1.5 px-2.5 w-full';
+
+		const labelRow = document.createElement('label');
+		labelRow.className = 'flex items-center space-x-1.5 text-[10px] text-slate-500 cursor-pointer select-none pt-0.5';
+		const checkbox = document.createElement('input');
+		checkbox.type = 'checkbox';
+		checkbox.className = 'rounded border-slate-300 text-accent focus:ring-accent w-3 h-3';
+		const cbText = document.createElement('span');
+		cbText.textContent = 'Text only (no icon)';
+		labelRow.appendChild(checkbox);
+		labelRow.appendChild(cbText);
+
+		row.appendChild(topLine);
+		row.appendChild(input);
+		row.appendChild(labelRow);
+
+		const id = markerData.id;
+		input.addEventListener('input', () => {
+			updateMarkerField(id, { label: input.value });
+		});
+
+		checkbox.addEventListener('change', () => {
+			const m = (state.markers || []).find(mm => mm.id === id);
+			if (!m) return;
+			const patch = { labelOnly: checkbox.checked };
+			let shouldFocus = false;
+			if (checkbox.checked && !(m.label || '').trim()) {
+				patch.label = 'Label';
+				shouldFocus = true;
+			}
+			updateMarkerField(id, patch);
+			if (shouldFocus) {
+				input.value = patch.label;
+				input.focus();
+				input.select();
+			}
+		});
+
+		removeBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			updateState({ markers: (state.markers || []).filter(m => m.id !== id) });
+		});
+
+		centerBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			const m = (state.markers || []).find(mm => mm.id === id);
+			if (m) updateMapPosition(m.lat, m.lon, state.zoom);
+		});
+
+		return { row, input, checkbox, centerBtn, emptyHint: false };
+	}
+
+	let pendingFocusMarkerId = null;
+
+	function renderMarkerList(currentState) {
+		if (!markerListEl) return;
+		const list = currentState.markers || [];
+		const activeIds = new Set(list.map(m => m.id));
+
+		for (const [id, refs] of markerRowMap.entries()) {
+			if (!activeIds.has(id)) {
+				refs.row.remove();
+				markerRowMap.delete(id);
+			}
+		}
+
+		// Remove or add empty-state hint
+		let hintEl = markerListEl.querySelector('[data-empty-markers]');
+		if (list.length === 0) {
+			if (!hintEl) {
+				hintEl = document.createElement('p');
+				hintEl.setAttribute('data-empty-markers', '1');
+				hintEl.className = 'text-[10px] text-slate-400 italic text-center py-2';
+				hintEl.textContent = 'No markers yet. Add a pin or a text-only label.';
+			}
+			if (markerListEl.firstChild !== hintEl) markerListEl.appendChild(hintEl);
+		} else if (hintEl) {
+			hintEl.remove();
+		}
+
+		list.forEach((m, i) => {
+			let refs = markerRowMap.get(m.id);
+			if (!refs) {
+				refs = createMarkerRow(m);
+				markerRowMap.set(m.id, refs);
+			}
+			if (markerListEl.children[i] !== refs.row) {
+				markerListEl.insertBefore(refs.row, markerListEl.children[i] || null);
+			}
+			refs.centerBtn.textContent = `#${i + 1}  ${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}`;
+			if (document.activeElement !== refs.input && refs.input.value !== m.label) {
+				refs.input.value = m.label || '';
+			}
+			refs.checkbox.checked = Boolean(m.labelOnly);
+		});
+
+		if (pendingFocusMarkerId) {
+			const refs = markerRowMap.get(pendingFocusMarkerId);
+			pendingFocusMarkerId = null;
+			if (refs) {
+				refs.input.focus();
+				refs.input.select();
+			}
+		}
 	}
 
 	const logoBtn = document.getElementById('logo-btn');
@@ -597,24 +756,11 @@ export function setupControls() {
 			city: (name || '').toUpperCase(),
 			country: (country || '').toUpperCase(),
 			lat,
-			lon,
-			markers: [{ lat, lon }],
-			routeStartLat: lat,
-			routeStartLon: lon,
-			routeEndLat: lat - 0.005,
-			routeEndLon: lon + 0.005,
-			routeViaPoints: [],
-			routeGeometry: []
+			lon
 		});
 
 		updateMapPosition(lat, lon);
 		updateMarkerStyles(state);
-
-		if (state.showRoute) {
-			updateRouteGeometry().then(() => {
-				updateRouteStyles(state);
-			});
-		}
 
 		searchInput.value = name;
 		searchResults.classList.add('hidden');
@@ -637,8 +783,8 @@ export function setupControls() {
 
 	latInput.addEventListener('change', (e) => {
 		const lat = parseFloat(e.target.value);
-		const newMarkers = [...(state.markers || [])];
-		if (newMarkers.length > 0) newMarkers[0].lat = lat;
+		if (!Number.isFinite(lat) || lat < -90 || lat > 90) return;
+		const newMarkers = (state.markers || []).map((m, i) => i === 0 ? { ...m, lat } : m);
 		updateState({ lat, markers: newMarkers });
 		updateMapPosition(lat, state.lon);
 		updateMarkerStyles(state);
@@ -646,8 +792,8 @@ export function setupControls() {
 
 	lonInput.addEventListener('change', (e) => {
 		const lon = parseFloat(e.target.value);
-		const newMarkers = [...(state.markers || [])];
-		if (newMarkers.length > 0) newMarkers[0].lon = lon;
+		if (!Number.isFinite(lon) || lon < -180 || lon > 180) return;
+		const newMarkers = (state.markers || []).map((m, i) => i === 0 ? { ...m, lon } : m);
 		updateState({ lon, markers: newMarkers });
 		updateMapPosition(state.lat, lon);
 		updateMarkerStyles(state);
@@ -776,24 +922,33 @@ export function setupControls() {
 			if (show) {
 				if (!state.markers || state.markers.length === 0) {
 					updateState({
-						markers: [{ lat: state.lat, lon: state.lon }]
+						showMarker: true,
+						markers: [createMarker(state.lat, state.lon)]
 					});
+					return;
 				}
 			}
 			updateState({ showMarker: show });
-			updateMarkerStyles(state);
-			const settings = document.getElementById('marker-settings');
-			if (settings) settings.classList.toggle('hidden', !show);
 		});
 	}
 
 	const addMarkerBtn = document.getElementById('add-marker-btn');
 	if (addMarkerBtn) {
 		addMarkerBtn.addEventListener('click', () => {
-			const newMarkers = [...(state.markers || [])];
-			newMarkers.push({ lat: state.lat, lon: state.lon });
-			updateState({ markers: newMarkers });
-			updateMarkerStyles(state);
+			const pos = findOpenMarkerPosition(state.lat, state.lon, state.markers || []);
+			const m = createMarker(pos.lat, pos.lon, { labelOnly: false });
+			pendingFocusMarkerId = m.id;
+			updateState({ markers: [...(state.markers || []), m], showMarker: true });
+		});
+	}
+
+	const addLabelMarkerBtn = document.getElementById('add-label-marker-btn');
+	if (addLabelMarkerBtn) {
+		addLabelMarkerBtn.addEventListener('click', () => {
+			const pos = findOpenMarkerPosition(state.lat, state.lon, state.markers || []);
+			const m = createMarker(pos.lat, pos.lon, { labelOnly: true, label: '21.12 Antwerpen' });
+			pendingFocusMarkerId = m.id;
+			updateState({ markers: [...(state.markers || []), m], showMarker: true });
 		});
 	}
 
@@ -804,7 +959,6 @@ export function setupControls() {
 			if (newMarkers.length > 0) {
 				newMarkers.pop();
 				updateState({ markers: newMarkers });
-				updateMarkerStyles(state);
 			}
 		});
 	}
@@ -813,41 +967,121 @@ export function setupControls() {
 	if (clearMarkersBtn) {
 		clearMarkersBtn.addEventListener('click', () => {
 			updateState({ markers: [], showMarker: false });
-			if (markerToggle) markerToggle.checked = false;
-			updateMarkerStyles(state);
-			const settings = document.getElementById('marker-settings');
-			if (settings) settings.classList.add('hidden');
 		});
+	}
+
+	let routeStatusMessage = state.routeGeometry && state.routeGeometry.length >= 2
+		? { text: `Restored ${state.routeGeometry.length} route points from your previous session.`, kind: 'info' }
+		: null;
+
+	const routeStatusEl = document.getElementById('route-status');
+	const routeFileInput = document.getElementById('route-file-input');
+	const routeCoordsInput = document.getElementById('route-coords-input');
+	const routeDropzone = document.getElementById('route-dropzone');
+
+	function setRouteStatus(text, kind = 'info') {
+		routeStatusMessage = text ? { text, kind } : null;
+		if (!routeStatusEl) return;
+		if (!routeStatusMessage) {
+			routeStatusEl.classList.add('hidden');
+			return;
+		}
+		routeStatusEl.classList.remove('hidden', 'text-emerald-600', 'text-red-600', 'text-slate-500');
+		routeStatusEl.classList.add(kind === 'error' ? 'text-red-600' : kind === 'success' ? 'text-emerald-600' : 'text-slate-500');
+		if (routeStatusEl.textContent !== routeStatusMessage.text) routeStatusEl.textContent = routeStatusMessage.text;
+	}
+
+	function formatLabelForRouteFormat(format) {
+		if (format === 'kml') return 'KML';
+		if (format === 'gpx') return 'GPX';
+		if (format === 'geojson') return 'GeoJSON';
+		return 'lat, lon pairs';
+	}
+
+	function applyImportedRoute(text, sourceName = '') {
+		try {
+			const { points, format } = parseRouteInput(text, sourceName);
+			updateState({ routeGeometry: points, showRoute: true });
+			setRouteStatus(`Loaded ${points.length} points (${formatLabelForRouteFormat(format)}). Drawn as-is in file order.`, 'success');
+			fitRouteToView({ padding: 64, maxZoom: 14 });
+		} catch (err) {
+			setRouteStatus(err && err.message ? err.message : 'Could not read route coordinates.', 'error');
+		}
+	}
+
+	async function handleRouteFile(file) {
+		if (!file) return;
+		try {
+			const text = await file.text();
+			applyImportedRoute(text, file.name || '');
+		} catch (err) {
+			setRouteStatus('Could not read the selected file.', 'error');
+		}
 	}
 
 	if (routeToggle) {
-		routeToggle.addEventListener('change', async (e) => {
-			const show = e.target.checked;
-
-			if (show) {
-				updateState({
-					routeStartLat: state.lat,
-					routeStartLon: state.lon,
-					routeEndLat: state.lat - 0.005,
-					routeEndLon: state.lon + 0.005,
-					routeViaPoints: []
-				});
-				await updateRouteGeometry();
-			}
-
-			updateState({ showRoute: show });
-			const settings = document.getElementById('route-settings');
-			if (settings) settings.classList.toggle('hidden', !show);
-			updateRouteStyles(state);
+		routeToggle.addEventListener('change', (e) => {
+			updateState({ showRoute: e.target.checked });
 		});
 	}
 
-	const resetRouteBtn = document.getElementById('reset-route-btn');
-	if (resetRouteBtn) {
-		resetRouteBtn.addEventListener('click', async () => {
-			updateState({ routeViaPoints: [] });
-			await updateRouteGeometry();
-			updateRouteStyles(state);
+	if (routeFileInput) {
+		routeFileInput.addEventListener('change', (e) => {
+			const file = e.target.files && e.target.files[0];
+			if (file) handleRouteFile(file);
+			routeFileInput.value = '';
+		});
+	}
+
+	const applyRouteBtn = document.getElementById('apply-route-btn');
+	if (applyRouteBtn) {
+		applyRouteBtn.addEventListener('click', () => {
+			if (!routeCoordsInput) return;
+			applyImportedRoute(routeCoordsInput.value, '');
+		});
+	}
+
+	if (routeCoordsInput) {
+		routeCoordsInput.addEventListener('keydown', (e) => {
+			if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+				e.preventDefault();
+				applyImportedRoute(routeCoordsInput.value, '');
+			}
+		});
+	}
+
+	const clearRouteBtn = document.getElementById('clear-route-btn');
+	if (clearRouteBtn) {
+		clearRouteBtn.addEventListener('click', () => {
+			updateState({ routeGeometry: [] });
+			setRouteStatus('Route cleared. Import a KML file or paste new coordinates to draw another.', 'info');
+		});
+	}
+
+	const fitRouteBtn = document.getElementById('fit-route-btn');
+	if (fitRouteBtn) {
+		fitRouteBtn.addEventListener('click', () => {
+			const ok = fitRouteToView({ padding: 64, maxZoom: 14 });
+			if (!ok) setRouteStatus('No route to fit yet — import a KML/GPX/GeoJSON file or paste at least 2 lat, lon pairs.', 'info');
+		});
+	}
+
+	if (routeDropzone) {
+		routeDropzone.addEventListener('dragover', (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			routeDropzone.classList.add('border-blue-300', 'bg-blue-50/50');
+		});
+		const clearDragStyle = () => routeDropzone.classList.remove('border-blue-300', 'bg-blue-50/50');
+		routeDropzone.addEventListener('dragleave', (e) => {
+			if (!routeDropzone.contains(e.relatedTarget)) clearDragStyle();
+		});
+		routeDropzone.addEventListener('drop', (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			clearDragStyle();
+			const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+			if (file) handleRouteFile(file);
 		});
 	}
 
@@ -1107,11 +1341,19 @@ export function setupControls() {
 			if (settings) settings.classList.toggle('hidden', !currentState.showRoute);
 		}
 
+		if (markerLabelSizeSlider) {
+			const labelSize = normalizeMarkerLabelSize(currentState.markerLabelSize);
+			if (document.activeElement !== markerLabelSizeSlider) markerLabelSizeSlider.value = labelSize;
+			if (markerLabelSizeValue) markerLabelSizeValue.textContent = `${labelSize}px`;
+		}
+
+		renderMarkerList(currentState);
+
 		const routeCountDisplay = document.getElementById('route-count');
 		if (routeCountDisplay) {
-			const viaPoints = (currentState.routeViaPoints || []).length;
-			routeCountDisplay.textContent = 2 + viaPoints;
+			routeCountDisplay.textContent = (currentState.routeGeometry || []).length;
 		}
+		setRouteStatus(routeStatusMessage ? routeStatusMessage.text : '', routeStatusMessage ? routeStatusMessage.kind : 'info');
 
 		if (overlayBgButtons && overlayBgButtons.length) {
 			overlayBgButtons.forEach(b => {
